@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { parseList, parseDetail, buildApiUrl, buildHtmlUrl, MODELS } from '../src/sources/olx.js';
+import { parseList, parseDetail, buildApiUrl, buildHtmlUrl, checkModelFilter, MODELS } from '../src/sources/olx.js';
 
 const fx = (f) => fs.readFileSync(new URL(`./fixtures/olx/${f}`, import.meta.url), 'utf8');
 
@@ -47,7 +47,29 @@ test('olx urls', () => {
   const u = buildApiUrl(MODELS['Hyundai|Grand Starex']);
   assert.match(u, /category_id=191/);
   assert.match(u, /filter_enum_model%5B0%5D=h-1-starex&filter_enum_model%5B1%5D=h-1/);
-  assert.equal(buildHtmlUrl(MODELS['Hyundai|Staria']), 'https://www.olx.pl/motoryzacja/samochody/hyundai/staria/?search%5Border%5D=created_at:desc');
+  // Модель — параметром фильтра, не путём /марка/модель/ (он даёт 404 или всю марку).
+  assert.equal(buildHtmlUrl(MODELS['Hyundai|Staria']), 'https://www.olx.pl/motoryzacja/samochody/hyundai/?search%5Bfilter_enum_model%5D%5B0%5D=staria&search%5Border%5D=created_at:desc');
+  assert.equal(buildHtmlUrl(MODELS['Mercedes-Benz|E-Class'], 2), 'https://www.olx.pl/motoryzacja/samochody/mercedes-benz/?search%5Bfilter_enum_model%5D%5B0%5D=e-class&page=2&search%5Border%5D=created_at:desc');
+  assert.equal(buildHtmlUrl(MODELS['Genesis|GV80']), 'https://www.olx.pl/motoryzacja/samochody/genesis/?search%5Border%5D=created_at:desc');
+  for (const [k, w] of Object.entries(MODELS)) {
+    assert.equal(new URL(buildHtmlUrl(w)).pathname, `/motoryzacja/samochody/${w.path}/`, `${k}: модель в пути`);
+    assert.ok(w.models.length || w.title, `${k}: нет ни фильтра, ни заголовка`);
+  }
   const prado = parseList({ data: [{ id: 1, title: 'Toyota Land Cruiser 200 V8', params: [] }, { id: 2, title: 'Toyota Land Cruiser Prado 150', params: [] }] }, 'Toyota', 'Land Cruiser Prado');
   assert.deepEqual(prado.map((l) => l.uid), ['olx:2']);
+});
+
+test('olx: выдача другой модели — ошибка, а не чужие машины', () => {
+  const ad = (id, model, title = 'x') => ({ id, title, params: [{ key: 'model', value: model, normalizedValue: model }] });
+  // Вся марка вместо CLA (так OLX отвечал на /mercedes-benz/cla/).
+  const brandPage = { data: [ad(1, 'c-class'), ad(2, 'e-class'), ad(3, 'cla'), ad(4, 'a-class'), ad(5, 'gle')] };
+  assert.throws(() => parseList(brandPage, 'Mercedes-Benz', 'CLA'), /фильтр модели не сработал/);
+  // Нормальная выдача с парой «чужих» (промо) проходит целиком.
+  const ok = { data: [ad(1, 'e-class'), ad(2, 'e-class'), ad(3, 'e-class'), ad(4, 'c-class')] };
+  assert.equal(parseList(ok, 'Mercedes-Benz', 'E-Class').length, 4);
+  // Мало объявлений с моделью — не судим.
+  assert.doesNotThrow(() => checkModelFilter([ad(1, 'gle')], MODELS['Mercedes-Benz|E-Class'], 'Mercedes-Benz', 'E-Class'));
+  // Genesis: фильтра модели нет, отбор по заголовку.
+  const g = parseList({ data: [ad(1, null, 'Genesis GV80 3.5T'), ad(2, null, 'Genesis G80 2.5T'), ad(3, null, 'Genesis GV70 Sport')] }, 'Genesis', 'G80');
+  assert.deepEqual(g.map((l) => l.uid), ['olx:2']);
 });
