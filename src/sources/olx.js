@@ -7,6 +7,10 @@ import { get, sleep, timeUp } from '../http.js';
 
 const BASE = 'https://www.olx.pl';
 const API = `${BASE}/api/v1/offers/`;
+// Машины старше этого года не собираем: команда ищет 2016+, а старые OLX занимали ~31% записей
+// и переполнили базу бота (решение владельца 2026-12-04). Бот отсекает их и при приёме.
+export const MIN_YEAR = 2015;
+export const freshEnough = (l) => !l.year || l.year >= MIN_YEAR;
 const MAX_PHOTOS = 60;
 
 // Категории марок внутри «Samochody osobowe» (84).
@@ -292,6 +296,7 @@ export function parseDetail(html) {
 export function buildApiUrl(w, limit = 40, offset = 0) {
   const q = [['offset', offset], ['limit', limit], ['category_id', w.cat], ['sort_by', 'created_at:desc']];
   w.models.forEach((v, i) => q.push([`filter_enum_model[${i}]`, v]));
+  q.push(['filter_float_year:from', MIN_YEAR]);
   return API + '?' + q.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
 }
 
@@ -346,7 +351,7 @@ export async function listPage(brand, model, page) {
   const w = MODELS[`${brand}|${model}`];
   if (!w) return [];
   if (Date.now() > blocked.api) {
-    try { return parseList(await get(buildApiUrl(w, 40, (page - 1) * 40), { headers: HEADERS, as: 'json', retries: 0 }), brand, model); } catch (e) {
+    try { return parseList(await get(buildApiUrl(w, 40, (page - 1) * 40), { headers: HEADERS, as: 'json', retries: 0 }), brand, model).filter(freshEnough); } catch (e) {
       if (!/HTTP 403/.test(e.message)) throw e;
       blocked.api = Date.now() + BLOCK_MS;
     }
@@ -362,14 +367,14 @@ export async function listPage(brand, model, page) {
     if (/HTTP 403/.test(e.message)) { blocked.pages = Date.now() + BLOCK_MS; console.warn('[olx] вторые страницы закрыты (403), полчаса не листаю'); return out; }
     throw e;
   }
-  return out;
+  return out.filter(freshEnough);
 }
 
 export async function search(brand, model, { rates, isKnown, onList, deadline } = {}) { // eslint-disable-line no-unused-vars
   const w = MODELS[`${brand}|${model}`];
   if (!w) return [];
   // Ошибка списка уходит наверх: иначе блок сайта выглядит как «найдено 0» и запуск зелёный.
-  const list = await fetchList(w, brand, model);
+  const list = (await fetchList(w, brand, model)).filter(freshEnough);
   console.log(`[olx] ${brand} ${model} -> ${list.length}`);
   if (onList) onList(list);
   const out = [];

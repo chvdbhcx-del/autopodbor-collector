@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { parseList, parseDetail, buildApiUrl, buildHtmlUrl, MODELS } from '../src/sources/olx.js';
+import { parseList, parseDetail, buildApiUrl, buildHtmlUrl, MODELS, freshEnough } from '../src/sources/olx.js';
 
 const fx = (f) => fs.readFileSync(new URL(`./fixtures/olx/${f}`, import.meta.url), 'utf8');
 
@@ -47,6 +47,8 @@ test('olx urls', () => {
   const u = buildApiUrl(MODELS['Hyundai|Grand Starex']);
   assert.match(u, /category_id=191/);
   assert.match(u, /filter_enum_model%5B0%5D=h-1-starex&filter_enum_model%5B1%5D=h-1/);
+  assert.match(u, /filter_float_year%3Afrom=2015/);
+  assert.ok(freshEnough({ year: 2015 }) && freshEnough({ year: null }) && !freshEnough({ year: 2014 }));
   assert.equal(buildHtmlUrl(MODELS['Hyundai|Staria']), 'https://www.olx.pl/motoryzacja/samochody/hyundai/staria/?search%5Border%5D=created_at:desc');
   const prado = parseList({ data: [{ id: 1, title: 'Toyota Land Cruiser 200 V8', params: [] }, { id: 2, title: 'Toyota Land Cruiser Prado 150', params: [] }] }, 'Toyota', 'Land Cruiser Prado');
   assert.deepEqual(prado.map((l) => l.uid), ['olx:2']);
