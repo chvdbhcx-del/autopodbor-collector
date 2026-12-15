@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { parseList, parseDetail, buildApiUrl, buildHtmlUrl, checkModelFilter, MODELS } from '../src/sources/olx.js';
+import { parseList, parseDetail, buildApiUrl, buildHtmlUrl, checkModelFilter, MODELS, freshEnough } from '../src/sources/olx.js';
 
 const fx = (f) => fs.readFileSync(new URL(`./fixtures/olx/${f}`, import.meta.url), 'utf8');
 
@@ -47,6 +47,8 @@ test('olx urls', () => {
   const u = buildApiUrl(MODELS['Hyundai|Grand Starex']);
   assert.match(u, /category_id=191/);
   assert.match(u, /filter_enum_model%5B0%5D=h-1-starex&filter_enum_model%5B1%5D=h-1/);
+  assert.match(u, /filter_float_year%3Afrom=2015/);
+  assert.ok(freshEnough({ year: 2015 }) && freshEnough({ year: null }) && !freshEnough({ year: 2014 }));
   // Модель — параметром фильтра, не путём /марка/модель/ (он даёт 404 или всю марку).
   assert.equal(buildHtmlUrl(MODELS['Hyundai|Staria']), 'https://www.olx.pl/motoryzacja/samochody/hyundai/?search%5Bfilter_enum_model%5D%5B0%5D=staria&search%5Border%5D=created_at:desc');
   assert.equal(buildHtmlUrl(MODELS['Mercedes-Benz|E-Class'], 2), 'https://www.olx.pl/motoryzacja/samochody/mercedes-benz/?search%5Bfilter_enum_model%5D%5B0%5D=e-class&page=2&search%5Border%5D=created_at:desc');
