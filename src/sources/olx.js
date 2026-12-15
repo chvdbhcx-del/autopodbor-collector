@@ -7,6 +7,10 @@ import { get, sleep, timeUp } from '../http.js';
 
 const BASE = 'https://www.olx.pl';
 const API = `${BASE}/api/v1/offers/`;
+// Машины старше этого года не собираем: команда ищет 2016+, а старые OLX занимали ~31% записей
+// и переполнили базу бота (решение владельца 2026-12-04). Бот отсекает их и при приёме.
+export const MIN_YEAR = 2015;
+export const freshEnough = (l) => !l.year || l.year >= MIN_YEAR;
 const MAX_PHOTOS = 60;
 
 // Категории марок внутри «Samochody osobowe» (84).
@@ -17,7 +21,9 @@ const CAT = {
 };
 
 // 'Brand|Model' -> { cat, path, models: [значения filter_enum_model], title?: RegExp }.
-// Значения сверены с metadata.filters (filter_enum_model) API.
+// Значения сверены с metadata.filters (filter_enum_model) API и с HTML-выдачей
+// (?search[filter_enum_model][i]=…) 2026-11-28. Пустой models — у марки на OLX нет фильтра
+// модели (Genesis): берём всю марку и отбираем по заголовку.
 const M = (brand, models, extra = {}) => ({ cat: CAT[brand][0], path: CAT[brand][1], models, ...extra });
 export const MODELS = {
   'Hyundai|Staria': M('Hyundai', ['staria']),
@@ -34,9 +40,9 @@ export const MODELS = {
   'Kia|Sportage': M('Kia', ['sportage']),
   'Kia|K5': M('Kia', ['k5']),
   'Kia|Seltos': M('Kia', ['seltos']),
-  'Genesis|GV80': M('Genesis', ['gv80']),
-  'Genesis|GV70': M('Genesis', ['gv70', 'electrified-gv70']),
-  'Genesis|G80': M('Genesis', ['g80']),
+  'Genesis|GV80': M('Genesis', [], { title: /\bgv\s?80\b/i }),
+  'Genesis|GV70': M('Genesis', [], { title: /\bgv\s?70\b/i }),
+  'Genesis|G80': M('Genesis', [], { title: /\bg\s?80\b/i }),
   // Prado в Европе — «Land Cruiser»; в модели OLX вперемешку с 200/300, отбираем по заголовку.
   'Toyota|Land Cruiser Prado': M('Toyota', ['land-cruiser'], { title: /prado|\b(?:lc|j)?\s?(?:12|15|25)0\b/i }),
   'Toyota|Camry': M('Toyota', ['camry']),
@@ -55,9 +61,10 @@ export const MODELS = {
   'BMW|5 Series': M('BMW', ['5-os-sorozat']),
   'BMW|X5': M('BMW', ['x5']),
   // Добавлено 2026-11-26: категории марок и значения filter_enum_model
-  'Audi|A3': { cat: 182, path: 'audi', models: ['a3'] },
-  'Audi|A5': { cat: 182, path: 'audi', models: ['a5'] },
-  'Audi|A6': { cat: 182, path: 'audi', models: ['a6'] },
+  // У Audi кузова — отдельные значения фильтра (A6 Avant, A5 Sportback…).
+  'Audi|A3': { cat: 182, path: 'audi', models: ['a3', 'a3-sportback', 'a3-limousine'] },
+  'Audi|A5': { cat: 182, path: 'audi', models: ['a5', 'a5-sportback', 'a5-cabrio'] },
+  'Audi|A6': { cat: 182, path: 'audi', models: ['a6', 'a6-limousine', 'a6-avant', 'a6-allroad'] },
   'Audi|A7': { cat: 182, path: 'audi', models: ['a7'] },
   'Audi|A8': { cat: 182, path: 'audi', models: ['a8'] },
   'Audi|Q3': { cat: 182, path: 'audi', models: ['q3'] },
@@ -118,7 +125,6 @@ export const MODELS = {
   'Ford|Ranger': { cat: 189, path: 'ford', models: ['ranger'] },
   'Ford|Transit': { cat: 189, path: 'ford', models: ['transit'] },
   'Toyota|Land Cruiser': { cat: 206, path: 'toyota', models: ['land-cruiser'] },
-  'Toyota|Camry': { cat: 206, path: 'toyota', models: ['camry'] },
   'Toyota|Highlander': { cat: 206, path: 'toyota', models: ['highlander'] },
   'Toyota|Corolla': { cat: 206, path: 'toyota', models: ['corolla'] },
   'Toyota|Prius': { cat: 206, path: 'toyota', models: ['prius'] },
@@ -257,12 +263,33 @@ function stateFromHtml(html) {
   return JSON.parse(JSON.parse(m[1]));
 }
 
+const adModel = (raw) => {
+  const p = (raw.params || []).find((x) => x && x.key === 'model');
+  if (!p) return null;
+  return (p.value && typeof p.value === 'object' ? p.value.key : p.normalizedValue) || null;
+};
+
+// Защита от тихой подмены выдачи: неверное значение фильтра или старый адрес /марка/модель/
+// OLX молча превращает в выдачу всей марки, и чужие машины уходили бы под этой моделью.
+// Если у объявлений есть модель и большинство из них не та, что просили, — это ошибка.
+export function checkModelFilter(ads, w, brand, model) {
+  if (!w || !w.models.length) return;
+  const keys = ads.map(adModel).filter(Boolean);
+  if (keys.length < 4) return;
+  const ok = keys.filter((k) => w.models.includes(k)).length;
+  if (ok * 2 < keys.length) {
+    const other = [...new Set(keys.filter((k) => !w.models.includes(k)))].slice(0, 5).join(', ');
+    throw new Error(`фильтр модели не сработал: ${ok}/${keys.length} объявлений ${brand} ${model}, есть ${other}`);
+  }
+}
+
 // Принимает ответ API (объект или строку JSON) или HTML-страницу выдачи.
 export function parseList(input, brand, model) {
   let ads;
   if (typeof input === 'string' && /^\s*</.test(input)) ads = stateFromHtml(input).listing.listing.ads || [];
   else ads = (typeof input === 'string' ? JSON.parse(input) : input).data || [];
   const w = MODELS[`${brand}|${model}`];
+  checkModelFilter(ads, w, brand, model);
   const seen = new Set();
   const out = [];
   for (const raw of ads) {
@@ -292,11 +319,17 @@ export function parseDetail(html) {
 export function buildApiUrl(w, limit = 40, offset = 0) {
   const q = [['offset', offset], ['limit', limit], ['category_id', w.cat], ['sort_by', 'created_at:desc']];
   w.models.forEach((v, i) => q.push([`filter_enum_model[${i}]`, v]));
+  q.push(['filter_float_year:from', MIN_YEAR]);
   return API + '?' + q.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
 }
 
-export function buildHtmlUrl(w, model = w.models[0], page = 1) {
-  return `${BASE}/motoryzacja/samochody/${w.path}/${model}/?${page > 1 ? `page=${page}&` : ''}search%5Border%5D=created_at:desc`;
+// Модель — только параметром search[filter_enum_model][i]: адрес вида /марка/модель/ OLX больше
+// не поддерживает (404 или редирект на всю марку). Все значения модели — одним запросом.
+export function buildHtmlUrl(w, page = 1) {
+  const q = w.models.map((v, i) => `search%5Bfilter_enum_model%5D%5B${i}%5D=${encodeURIComponent(v)}`);
+  if (page > 1) q.push(`page=${page}`);
+  q.push('search%5Border%5D=created_at:desc');
+  return `${BASE}/motoryzacja/samochody/${w.path}/?${q.join('&')}`;
 }
 
 // API OLX из Actions стабильно отвечает 403, а каждая попытка стоит ~25 с ожидания.
@@ -331,13 +364,8 @@ async function fetchList(w, brand, model) {
       else console.warn(`[olx] API ${brand} ${model}: ${e.message}, читаю HTML`);
     }
   }
-  const out = [];
-  for (const slug of w.models) {
-    await sleep(3000);
-    out.push(...parseList(await getRetry(buildHtmlUrl(w, slug), 'text'), brand, model));
-  }
-  const seen = new Set();
-  return out.filter((l) => !seen.has(l.uid) && seen.add(l.uid)).sort((a, b) => (b.posted_at || 0) - (a.posted_at || 0));
+  await sleep(3000);
+  return parseList(await getRetry(buildHtmlUrl(w), 'text'), brand, model);
 }
 
 // Следующие страницы: только чтобы отметить известные машины «ещё продаются».
@@ -346,30 +374,26 @@ export async function listPage(brand, model, page) {
   const w = MODELS[`${brand}|${model}`];
   if (!w) return [];
   if (Date.now() > blocked.api) {
-    try { return parseList(await get(buildApiUrl(w, 40, (page - 1) * 40), { headers: HEADERS, as: 'json', retries: 0 }), brand, model); } catch (e) {
+    try { return parseList(await get(buildApiUrl(w, 40, (page - 1) * 40), { headers: HEADERS, as: 'json', retries: 0 }), brand, model).filter(freshEnough); } catch (e) {
       if (!/HTTP 403/.test(e.message)) throw e;
       blocked.api = Date.now() + BLOCK_MS;
     }
   }
   if (Date.now() < blocked.pages) return [];
-  const out = [];
   try {
-    for (const slug of w.models) {
-      await sleep(2000);
-      out.push(...parseList(await get(buildHtmlUrl(w, slug, page), { headers: { ...HEADERS, Accept: 'text/html,*/*' }, retries: 0 }), brand, model));
-    }
+    await sleep(2000);
+    return parseList(await get(buildHtmlUrl(w, page), { headers: { ...HEADERS, Accept: 'text/html,*/*' }, retries: 0 }), brand, model).filter(freshEnough);
   } catch (e) {
-    if (/HTTP 403/.test(e.message)) { blocked.pages = Date.now() + BLOCK_MS; console.warn('[olx] вторые страницы закрыты (403), полчаса не листаю'); return out; }
+    if (/HTTP 403/.test(e.message)) { blocked.pages = Date.now() + BLOCK_MS; console.warn('[olx] вторые страницы закрыты (403), полчаса не листаю'); return []; }
     throw e;
   }
-  return out;
 }
 
 export async function search(brand, model, { rates, isKnown, onList, deadline } = {}) { // eslint-disable-line no-unused-vars
   const w = MODELS[`${brand}|${model}`];
   if (!w) return [];
   // Ошибка списка уходит наверх: иначе блок сайта выглядит как «найдено 0» и запуск зелёный.
-  const list = await fetchList(w, brand, model);
+  const list = (await fetchList(w, brand, model)).filter(freshEnough);
   console.log(`[olx] ${brand} ${model} -> ${list.length}`);
   if (onList) onList(list);
   const out = [];

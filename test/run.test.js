@@ -354,5 +354,5 @@ test('http: после 429 запросы к хосту замедляются, 
 
 test('olx: ссылка на вторую страницу HTML', async () => {
   const { buildHtmlUrl, MODELS } = await import('../src/sources/olx.js');
-  assert.equal(buildHtmlUrl(MODELS['Hyundai|Staria'], 'staria', 2), 'https://www.olx.pl/motoryzacja/samochody/hyundai/staria/?page=2&search%5Border%5D=created_at:desc');
+  assert.equal(buildHtmlUrl(MODELS['Hyundai|Staria'], 2), 'https://www.olx.pl/motoryzacja/samochody/hyundai/?search%5Bfilter_enum_model%5D%5B0%5D=staria&page=2&search%5Border%5D=created_at:desc');
 });
